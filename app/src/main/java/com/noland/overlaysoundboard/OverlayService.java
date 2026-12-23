@@ -15,6 +15,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.IBinder;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
@@ -65,6 +67,10 @@ public class OverlayService extends Service {
 
     private TextToSpeech tts;
     private boolean ttsReady = false;
+    private boolean ttsInitializing = false;
+    private String pendingText = null;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable shutdownTtsTask = this::shutdownTts;
     private final List<Voice> voices = new ArrayList<>();
     private int voiceIdx = 0;
     private int pitchIdx = 1;
@@ -88,7 +94,6 @@ public class OverlayService extends Service {
             langIdx = prefs.getInt("lang", 0) == 1 ? 1 : 0;
             imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             buildOverlay();
-            initTts();
         }
         running = true;
         return START_STICKY;
@@ -98,14 +103,8 @@ public class OverlayService extends Service {
     public void onDestroy() {
         running = false;
         stopAll();
-        if (tts != null) {
-            try {
-                tts.stop();
-                tts.shutdown();
-            } catch (Exception ignored) {
-            }
-            tts = null;
-        }
+        handler.removeCallbacks(shutdownTtsTask);
+        shutdownTts();
         if (root != null && wm != null) {
             try {
                 wm.removeView(root);
@@ -147,10 +146,27 @@ public class OverlayService extends Service {
 
     // ---------- 読み上げ（TTS） ----------
 
-    private void initTts() {
+    // パネルを開いた時だけ読み上げエンジンを起動する（常時動かすと重いため）
+    private void ensureTts() {
+        handler.removeCallbacks(shutdownTtsTask);
+        if (tts != null || ttsInitializing) {
+            return;
+        }
+        ttsInitializing = true;
         tts = new TextToSpeech(this, status -> {
-            if (status != TextToSpeech.SUCCESS || tts == null) {
+            ttsInitializing = false;
+            if (tts == null) {
+                return;
+            }
+            if (status != TextToSpeech.SUCCESS) {
+                try {
+                    tts.shutdown();
+                } catch (Exception ignored) {
+                }
+                tts = null;
                 ttsReady = false;
+                pendingText = null;
+                Toast.makeText(this, "読み上げを準備できなかったよ", Toast.LENGTH_SHORT).show();
                 return;
             }
             tts.setAudioAttributes(new AudioAttributes.Builder()
@@ -159,7 +175,27 @@ public class OverlayService extends Service {
                     .build());
             ttsReady = applyLanguage();
             updateTtsButtons();
+            if (pendingText != null) {
+                String t = pendingText;
+                pendingText = null;
+                speak(t);
+            }
         });
+    }
+
+    private void shutdownTts() {
+        if (tts != null) {
+            try {
+                tts.stop();
+                tts.shutdown();
+            } catch (Exception ignored) {
+            }
+        }
+        tts = null;
+        ttsReady = false;
+        ttsInitializing = false;
+        pendingText = null;
+        voices.clear();
     }
 
     private String langCode() {
@@ -218,8 +254,17 @@ public class OverlayService extends Service {
         if (text.isEmpty()) {
             return;
         }
-        if (!ttsReady || tts == null) {
-            Toast.makeText(this, "読み上げの準備ができてないよ（日本語の音声データを確認してね）",
+        if (tts == null) {
+            pendingText = text;
+            ensureTts();
+            return;
+        }
+        if (ttsInitializing) {
+            pendingText = text;
+            return;
+        }
+        if (!ttsReady) {
+            Toast.makeText(this, "読み上げの準備ができてないよ（音声データを確認してね）",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -252,7 +297,7 @@ public class OverlayService extends Service {
     }
 
     private void cycleLang() {
-        if (tts == null) {
+        if (tts == null || ttsInitializing) {
             return;
         }
         int oldLang = langIdx;
@@ -489,9 +534,12 @@ public class OverlayService extends Service {
         if (panel.getVisibility() == View.VISIBLE) {
             closeKeyboard();
             panel.setVisibility(View.GONE);
+            // 閉じて15秒たったら読み上げエンジンを止める
+            handler.postDelayed(shutdownTtsTask, 15000);
         } else {
             reloadList();
             panel.setVisibility(View.VISIBLE);
+            ensureTts();
         }
     }
 
