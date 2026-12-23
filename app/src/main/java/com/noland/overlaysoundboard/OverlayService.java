@@ -47,8 +47,8 @@ public class OverlayService extends Service {
     static final String CHANNEL_ID = "overlay";
     static boolean running = false;
 
-    // 声の高さの候補（大きいほど高い声）
-    private static final float[] PITCHES = {1.0f, 1.2f, 1.4f, 1.6f};
+    // 声の高さ（好みの固定値）
+    private static final float PITCH = 1.2f;
 
     private WindowManager wm;
     private WindowManager.LayoutParams lp;
@@ -57,8 +57,6 @@ public class OverlayService extends Service {
     private LinearLayout list;
     private ScrollView scroll;
     private EditText input;
-    private Button voiceBtn;
-    private Button pitchBtn;
     private Button langBtn;
     private int langIdx = 0; // 0=日本語, 1=英語
     private InputMethodManager imm;
@@ -72,8 +70,7 @@ public class OverlayService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable shutdownTtsTask = this::shutdownTts;
     private final List<Voice> voices = new ArrayList<>();
-    private int voiceIdx = 0;
-    private int pitchIdx = 1;
+    private int voiceIdx = 1; // 2番目の声が好み（なければ最初の声）
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -89,8 +86,7 @@ public class OverlayService extends Service {
         }
         if (root == null) {
             prefs = getSharedPreferences("tts", MODE_PRIVATE);
-            voiceIdx = prefs.getInt("voice", 0);
-            pitchIdx = Math.min(prefs.getInt("pitch", 1), PITCHES.length - 1);
+            voiceIdx = prefs.getInt("voice", 1);
             langIdx = prefs.getInt("lang", 0) == 1 ? 1 : 0;
             imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             buildOverlay();
@@ -240,13 +236,10 @@ public class OverlayService extends Service {
     }
 
     private void updateTtsButtons() {
-        if (voiceBtn == null || pitchBtn == null || langBtn == null) {
+        if (langBtn == null) {
             return;
         }
         langBtn.setText(langIdx == 0 ? "言語 日本語" : "言語 English");
-        int total = Math.max(voices.size(), 1);
-        voiceBtn.setText("声 " + (voiceIdx + 1) + "/" + total);
-        pitchBtn.setText("高さ " + (pitchIdx + 1) + "/" + PITCHES.length);
     }
 
     private void speak(String text) {
@@ -272,28 +265,12 @@ public class OverlayService extends Service {
             if (!voices.isEmpty()) {
                 tts.setVoice(voices.get(voiceIdx));
             }
-            tts.setPitch(PITCHES[pitchIdx]);
+            tts.setPitch(PITCH);
             tts.setSpeechRate(1.0f);
             tts.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + System.nanoTime());
         } catch (Exception e) {
             Toast.makeText(this, "読み上げに失敗したよ", Toast.LENGTH_SHORT).show();
         }
-    }
-
-    private void cycleVoice() {
-        if (voices.size() > 1) {
-            voiceIdx = (voiceIdx + 1) % voices.size();
-            prefs.edit().putInt("voice", voiceIdx).apply();
-        }
-        updateTtsButtons();
-        speak(sample());
-    }
-
-    private void cyclePitch() {
-        pitchIdx = (pitchIdx + 1) % PITCHES.length;
-        prefs.edit().putInt("pitch", pitchIdx).apply();
-        updateTtsButtons();
-        speak(sample());
     }
 
     private void cycleLang() {
@@ -303,7 +280,7 @@ public class OverlayService extends Service {
         int oldLang = langIdx;
         int oldVoice = voiceIdx;
         langIdx = 1 - langIdx;
-        voiceIdx = 0;
+        voiceIdx = 1;
         if (!applyLanguage()) {
             // 音声データがない：元に戻す
             langIdx = oldLang;
@@ -445,19 +422,10 @@ public class OverlayService extends Service {
         voiceRow.setOrientation(LinearLayout.HORIZONTAL);
         langBtn = makeButton("言語", "#455A64");
         langBtn.setOnClickListener(v -> cycleLang());
-        voiceBtn = makeButton("声", "#455A64");
-        voiceBtn.setOnClickListener(v -> cycleVoice());
-        pitchBtn = makeButton("高さ", "#455A64");
-        pitchBtn.setOnClickListener(v -> cyclePitch());
-        for (Button b : new Button[]{langBtn, voiceBtn, pitchBtn}) {
-            b.setTextSize(11);
-            b.setPadding(0, 0, 0, 0);
-        }
+        langBtn.setTextSize(12);
         LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(0, dp(40), 1f);
         vp.setMargins(dp(2), dp(2), dp(2), dp(2));
         voiceRow.addView(langBtn, vp);
-        voiceRow.addView(voiceBtn, vp);
-        voiceRow.addView(pitchBtn, vp);
         panel.addView(voiceRow, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         updateTtsButtons();
