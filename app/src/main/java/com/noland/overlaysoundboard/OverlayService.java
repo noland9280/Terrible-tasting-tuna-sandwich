@@ -57,6 +57,8 @@ public class OverlayService extends Service {
     private EditText input;
     private Button voiceBtn;
     private Button pitchBtn;
+    private Button langBtn;
+    private int langIdx = 0; // 0=日本語, 1=英語
     private InputMethodManager imm;
     private SharedPreferences prefs;
     private final List<MediaPlayer> players = new ArrayList<>();
@@ -83,6 +85,7 @@ public class OverlayService extends Service {
             prefs = getSharedPreferences("tts", MODE_PRIVATE);
             voiceIdx = prefs.getInt("voice", 0);
             pitchIdx = Math.min(prefs.getInt("pitch", 1), PITCHES.length - 1);
+            langIdx = prefs.getInt("lang", 0) == 1 ? 1 : 0;
             imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             buildOverlay();
             initTts();
@@ -154,43 +157,57 @@ public class OverlayService extends Service {
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build());
-            int r = tts.setLanguage(Locale.JAPAN);
-            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-                ttsReady = false;
-                return;
-            }
-            voices.clear();
-            try {
-                if (tts.getVoices() != null) {
-                    for (Voice v : tts.getVoices()) {
-                        if ("ja".equals(v.getLocale().getLanguage())) {
-                            voices.add(v);
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-            // 通信が要らない声を先に、あとは名前順
-            Collections.sort(voices, (a, b) -> {
-                int na = a.isNetworkConnectionRequired() ? 1 : 0;
-                int nb = b.isNetworkConnectionRequired() ? 1 : 0;
-                if (na != nb) {
-                    return na - nb;
-                }
-                return a.getName().compareTo(b.getName());
-            });
-            if (voiceIdx >= voices.size()) {
-                voiceIdx = 0;
-            }
-            ttsReady = true;
+            ttsReady = applyLanguage();
             updateTtsButtons();
         });
     }
 
+    private String langCode() {
+        return langIdx == 0 ? "ja" : "en";
+    }
+
+    private String sample() {
+        return langIdx == 0 ? "こんにちは" : "Hello";
+    }
+
+    // いまの言語の声を読み込む。データがなければ false
+    private boolean applyLanguage() {
+        voices.clear();
+        Locale loc = langIdx == 0 ? Locale.JAPAN : Locale.US;
+        int r = tts.setLanguage(loc);
+        if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+            return false;
+        }
+        try {
+            if (tts.getVoices() != null) {
+                for (Voice v : tts.getVoices()) {
+                    if (langCode().equals(v.getLocale().getLanguage())) {
+                        voices.add(v);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        // 通信が要らない声を先に、あとは名前順
+        Collections.sort(voices, (a, b) -> {
+            int na = a.isNetworkConnectionRequired() ? 1 : 0;
+            int nb = b.isNetworkConnectionRequired() ? 1 : 0;
+            if (na != nb) {
+                return na - nb;
+            }
+            return a.getName().compareTo(b.getName());
+        });
+        if (voiceIdx >= voices.size()) {
+            voiceIdx = 0;
+        }
+        return true;
+    }
+
     private void updateTtsButtons() {
-        if (voiceBtn == null || pitchBtn == null) {
+        if (voiceBtn == null || pitchBtn == null || langBtn == null) {
             return;
         }
+        langBtn.setText(langIdx == 0 ? "言語 日本語" : "言語 English");
         int total = Math.max(voices.size(), 1);
         voiceBtn.setText("声 " + (voiceIdx + 1) + "/" + total);
         pitchBtn.setText("高さ " + (pitchIdx + 1) + "/" + PITCHES.length);
@@ -224,14 +241,37 @@ public class OverlayService extends Service {
             prefs.edit().putInt("voice", voiceIdx).apply();
         }
         updateTtsButtons();
-        speak("こんにちは");
+        speak(sample());
     }
 
     private void cyclePitch() {
         pitchIdx = (pitchIdx + 1) % PITCHES.length;
         prefs.edit().putInt("pitch", pitchIdx).apply();
         updateTtsButtons();
-        speak("こんにちは");
+        speak(sample());
+    }
+
+    private void cycleLang() {
+        if (tts == null) {
+            return;
+        }
+        int oldLang = langIdx;
+        int oldVoice = voiceIdx;
+        langIdx = 1 - langIdx;
+        voiceIdx = 0;
+        if (!applyLanguage()) {
+            // 音声データがない：元に戻す
+            langIdx = oldLang;
+            voiceIdx = oldVoice;
+            ttsReady = applyLanguage();
+            updateTtsButtons();
+            Toast.makeText(this, "その言語の音声データが端末にないよ", Toast.LENGTH_LONG).show();
+            return;
+        }
+        ttsReady = true;
+        prefs.edit().putInt("lang", langIdx).putInt("voice", voiceIdx).apply();
+        updateTtsButtons();
+        speak(sample());
     }
 
     // ---------- キーボードの出し入れ ----------
@@ -358,12 +398,19 @@ public class OverlayService extends Service {
         // 3段目：声 / 高さ
         LinearLayout voiceRow = new LinearLayout(this);
         voiceRow.setOrientation(LinearLayout.HORIZONTAL);
+        langBtn = makeButton("言語", "#455A64");
+        langBtn.setOnClickListener(v -> cycleLang());
         voiceBtn = makeButton("声", "#455A64");
         voiceBtn.setOnClickListener(v -> cycleVoice());
         pitchBtn = makeButton("高さ", "#455A64");
         pitchBtn.setOnClickListener(v -> cyclePitch());
+        for (Button b : new Button[]{langBtn, voiceBtn, pitchBtn}) {
+            b.setTextSize(11);
+            b.setPadding(0, 0, 0, 0);
+        }
         LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(0, dp(40), 1f);
         vp.setMargins(dp(2), dp(2), dp(2), dp(2));
+        voiceRow.addView(langBtn, vp);
         voiceRow.addView(voiceBtn, vp);
         voiceRow.addView(pitchBtn, vp);
         panel.addView(voiceRow, new LinearLayout.LayoutParams(
